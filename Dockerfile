@@ -1,14 +1,18 @@
+FROM python:3.12-slim
 
-# Start from a standard, clean Python image
-FROM python:3.9-slim
-
-# Set the working directory inside the container
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /opt/dagster/app
 
-# Install all the Python libraries we need in one go
-# This ensures all their versions are compatible with each other
-RUN pip install dagster dagit dagster-postgres psycopg2-binary requests
+COPY requirements.txt .
+RUN pip install -r requirements.txt
 
-# Copy our application code into the image
-COPY ./jobs /opt/dagster/app/jobs
-COPY ./scripts /opt/dagster/app/scripts
+COPY analytics ./analytics
+COPY pipeline ./pipeline
+COPY jobs ./jobs
+COPY scripts ./scripts
+COPY app ./app
+COPY config ./config
+COPY tests ./tests
+COPY pytest.ini .
+
+ENV PYTHONPATH=/opt/dagster/app

@@ -1,28 +1,12 @@
-# dagster.yaml
-
-run_storage:
-  module: dagster_postgres.run_storage
-  class: PostgresRunStorage
-  config:
+# Dagster instance config: run + event history stored in the same Postgres.
+storage:
+  postgres:
     postgres_db:
-      hostname: postgres
+      hostname: { "env": "POSTGRES_HOST" }
       username: { "env": "POSTGRES_USER" }
       password: { "env": "POSTGRES_PASSWORD" }
       db_name: { "env": "POSTGRES_DB" }
       port: 5432
 
-event_log_storage:
-  module: dagster_postgres.event_log
-  class: PostgresEventLogStorage
-  config:
-    postgres_db:
-      hostname: postgres
-      username: { "env": "POSTGRES_USER" }
-      password: { "env": "POSTGRES_PASSWORD" }
-      db_name: { "env": "POSTGRES_DB" }
-      port: 5432
-
-run_launcher:
-  # ---- THIS IS THE CORRECTED PATH ----
-  module: dagster._core.launcher.default_run_launcher
-  class: DefaultRunLauncher
+telemetry:
+  enabled: false

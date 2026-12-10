@@ -1,0 +1,13 @@
+dagster==1.13.32
+dagster-webserver==1.13.32
+dagster-postgres==0.29.32
+streamlit==1.68.0
+pandas==3.1.2
+numpy==2.5.5
+scipy==1.18.1
+plotly==7.2.0
+yfinance==1.8.0
+psycopg2-binary==2.9.13
+SQLAlchemy==2.1.10
+requests==2.34.2
+pytest==9.2.0

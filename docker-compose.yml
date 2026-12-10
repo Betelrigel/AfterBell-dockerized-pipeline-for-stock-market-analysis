@@ -1,72 +1,84 @@
-# docker-compose.yml
+# Earnings event study: Postgres + Dagster (scheduled data refresh) + Streamlit website.
+x-app-env: &app-env
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  POSTGRES_DB: ${POSTGRES_DB:-stock_market}
+  POSTGRES_HOST: postgres
+  ALPHA_VANTAGE_API_KEY: ${ALPHA_VANTAGE_API_KEY:-}
+  ALPHA_VANTAGE_PREMIUM: ${ALPHA_VANTAGE_PREMIUM:-false}
+  PRICE_SOURCE: ${PRICE_SOURCE:-yahoo}
+  EARNINGS_SOURCE: ${EARNINGS_SOURCE:-}
+  BENCHMARK_SYMBOL: ${BENCHMARK_SYMBOL:-SPY}
+  HISTORY_START: ${HISTORY_START:-2015-01-01}
+  DAGSTER_HOME: /opt/dagster/dagster_home/
 
 services:
   postgres:
     image: postgres:13
     container_name: postgres_db
-    env_file:
-      - .env
     environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-stock_market}
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-stock_market}"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+
+  streamlit:
+    build: .
+    image: earnings-event-study:latest
+    container_name: streamlit_app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *app-env
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./config:/opt/dagster/app/config
+    restart: unless-stopped
+    command: >
+      streamlit run app/Home.py --server.address=0.0.0.0 --server.port=8501
+      --server.headless=true --browser.gatherUsageStats=false
 
   dagster-webserver:
-    build: .
+    image: earnings-event-study:latest
     container_name: dagster_webserver
     depends_on:
-      - postgres
-    environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
-      - POSTGRES_HOST=postgres
-      - ALPHA_VANTAGE_API_KEY=${ALPHA_VANTAGE_API_KEY}
-      - DAGSTER_HOME=/opt/dagster/dagster_home/
+      postgres:
+        condition: service_healthy
+      streamlit:
+        condition: service_started
+    environment: *app-env
     ports:
       - "8081:3000"
     volumes:
-      - ./jobs:/opt/dagster/app/jobs
-      - ./scripts:/opt/dagster/app/scripts
+      - ./config:/opt/dagster/app/config
       - ./dagster.yaml:/opt/dagster/dagster_home/dagster.yaml
-    env_file:
-      - .env
     restart: unless-stopped
-    # Use `dagit` (Dagster web UI). `dagster-webserver` is lower-level; `dagit` provides the UI.
-    command: >
-      dagit -h 0.0.0.0 -p 3000 -f jobs/workspace.py
+    command: dagster-webserver -h 0.0.0.0 -p 3000 -f jobs/definitions.py
 
   dagster-daemon:
-    build: .
+    image: earnings-event-study:latest
     container_name: dagster_daemon
     depends_on:
-      - postgres
-    environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
-      - POSTGRES_HOST=postgres
-      - DAGSTER_HOME=/opt/dagster/dagster_home/
+      postgres:
+        condition: service_healthy
+      streamlit:
+        condition: service_started
+    environment: *app-env
     volumes:
-      - ./jobs:/opt/dagster/app/jobs
-      - ./scripts:/opt/dagster/app/scripts
+      - ./config:/opt/dagster/app/config
       - ./dagster.yaml:/opt/dagster/dagster_home/dagster.yaml
-    env_file:
-      - .env
     restart: unless-stopped
-    # Start the Dagster daemon to pick up schedules and sensors
-    # Point the daemon at the workspace file for repository discovery
-    command: "dagster-daemon run -f jobs/workspace.py"
+    command: dagster-daemon run -f jobs/definitions.py
 
 volumes:
   postgres_data:

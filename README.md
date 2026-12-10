@@ -1,161 +1,128 @@
-# Dockerized Stock Market Data Pipeline with Dagster
+# AfterBell: Earnings Announcement Event Study (Streamlit + Dagster + PostgreSQL)
 
-This project is a complete, containerized data pipeline that automatically fetches daily stock market data from the Alpha Vantage API and stores it in a PostgreSQL database. The pipeline is orchestrated using Dagster and is deployed with a single command via Docker Compose, making it secure and reproducible.
+A Streamlit website that measures how stocks react to quarterly earnings announcements, built on
+top of the original *Dockerized stock-market data pipeline* (Alpha Vantage → Dagster → PostgreSQL).
 
-**Architecture (simple flow)**
+**What it measures**
+
+| Question | How |
+|---|---|
+| Abnormal returns around the announcement | Market model (OLS α, β over trading days −250…−31), market-adjusted or constant-mean model; AR and CAR |
+| Pre-announcement drift | CAR [−10, −1] |
+| Announcement reaction | CAR [0, +1] (and [−1, +1]) |
+| Post-announcement drift / recovery | CAR [+2, +20], reversal vs continuation, share of reaction reversed, days to full reversal |
+| Volatility change | Abnormal-return volatility before [−20, −1] vs after [+1, +20]; F-test per event, t/Wilcoxon across events; day-0 abnormal variance |
+| Trading volume | Abnormal log volume vs estimation-window normal (day 0, each window) |
+| Surprise direction | Positive / Neutral / Negative from reported vs estimated EPS (neutral band ±2%, adjustable) |
+| Cross-company / industry comparison | CAAR paths and tables by surprise group, sector, industry, company; ANOVA / Welch / Kruskal-Wallis / Mann-Whitney |
+| Significance | Cross-sectional t, Patell Z, BMP standardized test, Wilcoxon signed-rank, sign test; earnings-response regression with robust SEs |
+
+All windows, the model, the benchmark and the surprise band can be changed in the sidebar.
+
+## Architecture
 
 ```
-API (Alpha Vantage)  --->  Dagster (job/schedule)  --->  PostgreSQL (stock_data table)
-	|                         |                            /
-	|-- requests.get() ------>|-- job/op invokes script --|-- SQL upserts
+Yahoo Finance (prices, no key) ─────┐
+Alpha Vantage (EARNINGS, OVERVIEW) ─┼─> pipeline/ingest.py ──> PostgreSQL ──> analytics/event_study.py ──> Streamlit (app/)
+CSV upload / demo data ─────────────┘          ▲             (securities, prices,
+                                     Dagster job + schedule    earnings, ingest_log)
+                                     (jobs/definitions.py)
 ```
 
-The Dagster web UI (`dagit`) is used to inspect and trigger jobs; `dagster-daemon` picks up schedules.
+| Service | URL | Purpose |
+|---|---|---|
+| `streamlit` | http://localhost:8501 | the website |
+| `dagster-webserver` | http://localhost:8081 | run / schedule the data refresh |
+| `dagster-daemon` | – | runs the schedule |
+| `postgres` | localhost:5432 | data + Dagster run history |
 
-## Technical Specifications and Features
+## Quick start
 
-The pipeline is built to meet all assignment requirements:
-
-- **Containerized Deployment**: The entire application stack (PostgreSQL, Dagster UI, Dagster Daemon) is defined in a `docker-compose.yml` file for easy deployment.
-- **Data Orchestration**: Dagster is used to schedule and manage the execution of the data fetching job. Jobs and schedules are discovered via `jobs/workspace.py`, which exports a repository containing `stock_data_job` and `daily_stock_schedule`.
-- **API Interaction and Logic**: A Python script uses the `requests` library to fetch JSON data, parses the response, and inserts the extracted information into a PostgreSQL table.
-- **Error Handling**: The core logic incorporates comprehensive `try-except` blocks, retries with backoff, and defensive parsing to ensure robustness against network, API rate limits, database failures, and missing data.
-- **Logging**: Structured logging (via Python `logging` module) for auditing and troubleshooting.
-- **Security**: Sensitive credentials (API keys and database details) are managed via environment variables defined in the `.env` file, which is never committed to version control.
-
-## Prerequisites
-
-
-- Docker
-- Docker Compose (Included with Docker Desktop)
-
-## Getting Started (How to Build and Deploy)
-
-
-
-### 1. Clone the Repository
-
-First, clone this repository to your local machine.
+Prerequisites: Docker Desktop (or Docker Engine + Compose v2).
 
 ```bash
-git clone https://github.com/Betelrigel/Dockerized-data-pipeline-to-fetch-stockmarket-data.git
-cd Dockerized-data-pipeline-to-fetch-stockmarket-data
+cp .env.example .env          # then edit: set POSTGRES_PASSWORD, optionally ALPHA_VANTAGE_API_KEY
+docker compose up --build -d
 ```
 
-### 2. Configure Environment Variables
+Open **http://localhost:8501**, then on the **Data** page either:
 
-This project uses an `.env` file to manage secret credentials.
+* **Fetch tickers**: enter tickers (e.g. `AAPL, MSFT, NVDA, JPM, BAC, JNJ, PFE, XOM`) and press *Fetch data*.
+  The benchmark (default `SPY`) is fetched too. Prices come from Yahoo (long, split-adjusted history);
+  earnings come from Alpha Vantage when `ALPHA_VANTAGE_API_KEY` is set, otherwise from Yahoo.
+* **Demo data**: load a *synthetic* dataset (tickers `DEMO_*`, benchmark `DEMO_MKT`) to try the app
+  without any network or API key. It is simulated; do not draw conclusions from it.
+* **Import CSV**: bring your own prices / earnings (column formats are shown on the page).
 
-Copy the template file:
+Then explore **Overview**, **Company analysis**, **Cross-section**, **Event table** (CSV download) and
+**Methodology**.
+
+Stop: `docker compose down` (keep data) or `docker compose down -v` (delete the database volume).
+
+## Data sources and limits
+
+| Source | Used for | Notes |
+|---|---|---|
+| Yahoo Finance (`yfinance`) | daily prices (default), fallback earnings + sector | no key; earnings history only covers the last few years |
+| Alpha Vantage `EARNINGS` | reported date, report time (pre/post-market), reported & estimated EPS, surprise | free key; long history |
+| Alpha Vantage `OVERVIEW` | name, sector, industry | fetched once per ticker |
+| Alpha Vantage `TIME_SERIES_DAILY` | prices (optional) | free keys get ~100 days only and no split adjustment, too short for a 250-day estimation window; set `ALPHA_VANTAGE_PREMIUM=true` with a premium key for full history |
+
+Free Alpha Vantage keys allow about 25 requests per day: each new ticker costs 2 (EARNINGS + OVERVIEW).
+
+## Scheduled refresh with Dagster
+
+`jobs/definitions.py` defines `earnings_data_job` (refreshes every ticker in `config/universe.csv`, or the
+`TICKERS` env var, plus the benchmark) and `daily_refresh_schedule` (weekdays 23:00 UTC, created **stopped**).
+Enable it in Dagster → *Automation*. Launch a one-off run from the Launchpad, optionally with config:
+
+```yaml
+ops:
+  refresh_market_data:
+    config:
+      tickers: [AAPL, MSFT]
+      benchmark: SPY
+```
+
+Command line alternative: `docker exec streamlit_app python scripts/fetch_stock_data.py AAPL MSFT`.
+
+## What changed from the original pipeline
+
+* One ticker (IBM) → any list of tickers + a market benchmark; earnings and company profiles added.
+* New tables `securities`, `prices` (with adjusted close), `earnings`, `ingest_log`. The old `stock_data`
+  table is left untouched if it exists.
+* Failed fetches now **fail the Dagster run** (previously they logged an error and reported success), and
+  every attempt is logged in `ingest_log` (visible on the Data page).
+* Each batch is written in one transaction with upserts, so one bad row no longer silently drops earlier rows.
+* `.env.example`, `.gitignore` and `.dockerignore` added; pinned dependency versions on Python 3.12; the
+  Postgres health check gates the other services; Dagster upgraded to `dagster-webserver` 1.13 with a
+  `Definitions` object; unused Airflow DAG and committed `__pycache__` removed.
+
+## Project layout
+
+```
+analytics/event_study.py     event-study engine (pure pandas/numpy/scipy)
+pipeline/                    config, database schema, providers (alpha_vantage, yahoo, demo), ingestion
+jobs/definitions.py          Dagster job + schedule
+app/Home.py, app/pages/      Streamlit website
+config/universe.csv          tickers for the scheduled refresh
+scripts/fetch_stock_data.py  command-line fetch (kept from the original)
+tests/                       known-answer tests:  docker exec streamlit_app pytest -q tests
+```
+
+## Running without Docker (optional)
 
 ```bash
-cp .env.example .env
+python -m venv .venv && source .venv/bin/activate      # Python 3.12+
+pip install -r requirements.txt
+export DATABASE_URL=sqlite:///local.db                  # or a Postgres URL
+streamlit run app/Home.py
 ```
 
-Edit the `.env` file and set the following:
+## Methodological caveats
 
-- `POSTGRES_USER=postgres` (default Postgres superuser)
-- `POSTGRES_PASSWORD=<your_secure_password>`
-- `POSTGRES_DB=stock_market` (or your chosen database name)
-- `ALPHA_VANTAGE_API_KEY=<your_alpha_vantage_api_key>` (obtain from https://www.alphavantage.co)
-
-**Note**: The `.env` file is in `.gitignore` and should never be committed to version control.
-
-### 3. Build and Start Services
-
-Execute the following command from the root of the project directory. This command builds the custom Dagster image and starts all dependent services (PostgreSQL, Dagster Webserver, and Dagster Daemon).
-
-```bash
-docker-compose up --build
-```
-
-**Note**: The `--build` flag is only required the first time you run the deployment.
-
-## Usage Guide (How to Run the Pipeline)
-
-Once all containers are up and running, you can interact with the system via the Dagster UI.
-
-### Accessing the Dagster UI
-
-- **URL**: Open your web browser and navigate to `http://localhost:8081`
-
-### Triggering the Data Fetching Job
-
-1. In the Dagster UI, click on the **Jobs** tab.
-2. Select the `stock_data_job`.
-3. Navigate to the **Launchpad** tab.
-4. Click the **"Launch Run"** button to execute the stock data fetching pipeline immediately.
-
-### Automatic Scheduling
-
-This project includes a Dagster schedule so the job can run automatically every day.
-
-- **Schedule definition**: `jobs/stock_job.py` contains `daily_stock_schedule` with `cron_schedule='0 0 * * *'` (daily at midnight UTC).
-- **Repository**: The schedule and job are exported by `jobs/workspace.py`, which defines the `stock_market_repo` repository that Dagster discovers.
-- **How it runs**: The `dagster-daemon` process picks up schedules from the repository and launches runs according to their cron schedules.
-
-#### To verify schedules are discovered:
-
-```powershell
-# List all registered schedules
-docker exec dagster_daemon dagster schedule list -f /opt/dagster/app/jobs/workspace.py
-
-# Expected output: Schedule: daily_stock_schedule [STOPPED] Cron Schedule: 0 0 * * *
-```
-
-#### To enable/disable schedules in the UI:
-
-1. Open Dagit at http://localhost:8081
-2. Click the **Automation** tab (left sidebar)
-3. Find `daily_stock_schedule` and toggle to enable it (status will change from STOPPED to RUNNING)
-4. Once enabled, the schedule will trigger `stock_data_job` at the specified cron time
-
-#### To view schedule activity:
-
-```powershell
-# Watch daemon logs for schedule ticks and run launches
-docker-compose logs -f dagster-daemon
-
-# In Dagit, open the Runs tab to see execution history and logs
-```
-
-### Verifying Stored Data
-
-After a successful run, verify that the data has been inserted into the PostgreSQL database.
-
-1. Open a new terminal window (keeping the `docker-compose up` session running).
-2. Execute the following command to connect to the database container and query the data:
-
-```bash
-# Replace 'postgres' with your POSTGRES_USER if different
-docker exec postgres_db psql -U postgres -d stock_market -c "SELECT symbol, date, close FROM stock_data ORDER BY date DESC LIMIT 10;"
-```
-
-3. Or connect interactively:
-
-```bash
-docker exec -it postgres_db psql -U postgres -d stock_market
-```
-
-Then run:
-
-```sql
-SELECT count(*) FROM stock_data;
-SELECT symbol, date, open, high, low, close, volume FROM stock_data ORDER BY date DESC LIMIT 10;
-```
-
-### Stopping the Pipeline
-
-To gracefully stop all running containers, return to the original terminal session and press `Ctrl + C`. Then, remove the container instances:
-
-```bash
-docker-compose down
-```
-
-To remove the containers and the persisted PostgreSQL volume (deleting all stored data), use:
-
-```bash
-docker-compose down -v
-```
-
-
+* Event clustering (many firms reporting in the same weeks) makes cross-sectional tests over-reject;
+  compare with the non-parametric tests.
+* Day 0 for post-market reports is the next trading day only when the report time is known
+  (Alpha Vantage `reportTime` or Yahoo's timestamp). Unknown times use the report date.
+* Surprise % is unstable when the EPS estimate is near zero; the regression winsorises it at 1%/99%.

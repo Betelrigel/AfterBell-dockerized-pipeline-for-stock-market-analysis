@@ -1,0 +1,13 @@
+symbol,note
+# Tickers refreshed by the scheduled Dagster job. Edit freely.
+# Free Alpha Vantage keys allow ~25 calls/day: each new ticker costs 2 (EARNINGS + OVERVIEW).
+AAPL
+MSFT
+NVDA
+JPM
+BAC
+JNJ
+PFE
+XOM
+WMT
+IBM
