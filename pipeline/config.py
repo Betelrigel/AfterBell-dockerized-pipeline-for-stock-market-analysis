@@ -30,8 +30,9 @@ def price_source() -> str:
 
 
 def earnings_source() -> str:
-    default = "alphavantage" if alpha_vantage_key() else "yahoo"
-    return os.getenv("EARNINGS_SOURCE", default).strip().lower()
+    # docker-compose passes EARNINGS_SOURCE="" when it is blank in .env, so treat blank as unset.
+    source = os.getenv("EARNINGS_SOURCE", "").strip().lower()
+    return source or ("alphavantage" if alpha_vantage_key() else "yahoo")
 
 
 def history_start() -> str:
